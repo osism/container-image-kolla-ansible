@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 This file was started on May 30, 2025. Changes prior to this date are not included in the CHANGELOG.
 
+## [v0.20261202.1] - 2026-12-02
+
+### Added
+- Add 2026.2 build support, with build and push jobs and the carried 2026.1 patch set adapted for the new series (osism/container-image-kolla-ansible#997)
+
+### Changed
+- Mark the NVMe hostid patch as Submitted upstream now that it has been proposed to kolla-ansible master (osism/container-image-kolla-ansible#996)
+
+### Fixed
+- Backport the NVMe hostid patch to 2025.2 and 2026.1, fixing cinder-volume and nova-compute locking each other out of the shared NVMe host NQN when glance-api runs on the same host (osism/container-image-kolla-ansible#996)
+- Backport the octavia-openvswitch patch to 2025.2 and 2026.1, fixing Open vSwitch not running on octavia-health-manager hosts when octavia_network_type is set to tenant (osism/container-image-kolla-ansible#996)
+- Fix cinder image upload returning 403 by backporting glance service-to-service auth config to 2025.1 (osism/container-image-kolla-ansible#999)
+
 ## [v0.20261111.0] - 2026-11-11
 
 ### Added
