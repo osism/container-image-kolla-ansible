@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kkaptanoglu <kubilay@kaptanoglu.me>
+Date: Thu, 23 Jul 2026 17:20:12 +0300
+Subject: [PATCH] Drop unset values from kolla_toolbox module_args
+
+Ansible omit values inside nested module_args are passed as literal
+strings, while empty values such as ca_cert are passed as "".
+Target modules then treat them as explicitly set. For example, an empty
+ca_cert causes community.mysql TLS verification to fail.
+
+Drop omit placeholders and empty strings in kolla_toolbox before the
+inner playbook is written. Preserve valid values such as False, 0, and
+None.
+
+Closes-Bug: #2161647
+Assisted-By: Cursor Grok 4.6
+Change-Id: If5c1a02f8e6efac4613f4aeb42f1aa422e5043e8
+Signed-off-by: kkaptanoglu <kkaptanoglu@vmind.com.tr>
+(cherry picked from commit d8458d61333fb1f7a5ffb57f1b98b3ff3d4316bc)
+
+Upstream-Status: Backport [https://review.opendev.org/c/openstack/kolla-ansible/+/998499 merged 2026-09-16]
+Bug: https://bugs.launchpad.net/kolla-ansible/+bug/2161647
+---
+ ansible/library/kolla_toolbox.py              | 18 +++++++-
+ ...-toolbox-nested-omit-3bc33450665e4d10.yaml |  6 +++
+ tests/test_kolla_toolbox.py                   | 46 +++++++++++++++++++
+ 3 files changed, 69 insertions(+), 1 deletion(-)
+ create mode 100644 releasenotes/notes/fix-kolla-toolbox-nested-omit-3bc33450665e4d10.yaml
+
+diff --git a/ansible/library/kolla_toolbox.py b/ansible/library/kolla_toolbox.py
+index faa67dbe9..bbafb69f7 100644
+--- a/ansible/library/kolla_toolbox.py
++++ b/ansible/library/kolla_toolbox.py
+@@ -44,6 +44,8 @@ options:
+   module_args:
+     description:
+       - The module args use by the module
++      - Keys whose value is an empty string or a nested omit placeholder
++        are dropped, so the invoked module sees them as unset
+     required: False
+     type: dict
+   module_extra_vars:
+@@ -161,6 +163,20 @@ _ExecResult = collections.namedtuple(
+     '_ExecResult', ['exit_code', 'output'])
+ 
+ 
++def _sanitize_module_args(module_args):
++    """Drop empty strings and Ansible omit placeholders from module_args."""
++    if not module_args:
++        return {}
++    omit_prefix = '__omit_place_holder__'
++    sanitized = {}
++    for key, value in module_args.items():
++        if isinstance(value, str) and (
++                value == '' or value.startswith(omit_prefix)):
++            continue
++        sanitized[key] = value
++    return sanitized
++
++
+ def _build_playbook(module_name, module_args, extra_vars, check_mode):
+     """Return a JSON playbook string for *module_name* / *module_args*.
+ 
+@@ -172,7 +188,7 @@ def _build_playbook(module_name, module_args, extra_vars, check_mode):
+         'hosts': 'localhost',
+         'gather_facts': False,
+         'tasks': [{'name': 'kolla_toolbox task',
+-                   module_name: module_args}],
++                   module_name: _sanitize_module_args(module_args)}],
+     }
+     if extra_vars:
+         play['vars'] = extra_vars
+diff --git a/releasenotes/notes/fix-kolla-toolbox-nested-omit-3bc33450665e4d10.yaml b/releasenotes/notes/fix-kolla-toolbox-nested-omit-3bc33450665e4d10.yaml
+new file mode 100644
+index 000000000..fe26c8c22
+--- /dev/null
++++ b/releasenotes/notes/fix-kolla-toolbox-nested-omit-3bc33450665e4d10.yaml
+@@ -0,0 +1,6 @@
++---
++fixes:
++  - |
++    Fixes kolla_toolbox passing empty strings and Ansible omit
++    placeholders in module_args to target modules, which caused task failures.
++    `LP#2161647 <https://bugs.launchpad.net/kolla-ansible/+bug/2161647>`_
+diff --git a/tests/test_kolla_toolbox.py b/tests/test_kolla_toolbox.py
+index 818840179..58d503947 100644
+--- a/tests/test_kolla_toolbox.py
++++ b/tests/test_kolla_toolbox.py
+@@ -210,6 +210,52 @@ class TestBuildPlaybook(base.BaseTestCase):
+         # It appears once, inside the dict — not as a CLI token
+         self.assertNotIn("password='S3cr3t'", playbook_str)
+ 
++    def test_omit_placeholders_stripped_from_module_args(self):
++        """Nested omit must not reach inner modules as a set parameter."""
++        module_args = {
++            'login_user': 'root',
++            'ca_cert': '__omit_place_holder__deadbeef',
++        }
++        result = json.loads(
++            kolla_toolbox._build_playbook(
++                'community.mysql.mysql_user', module_args, {}, False))
++
++        task_args = result[0]['tasks'][0]['community.mysql.mysql_user']
++        self.assertEqual({'login_user': 'root'}, task_args)
++
++    def test_empty_values_stripped_from_module_args(self):
++        """An empty ca_cert makes mysql modules verify certificates."""
++        module_args = {
++            'login_user': 'root',
++            'ca_cert': '',
++        }
++        result = json.loads(
++            kolla_toolbox._build_playbook(
++                'community.mysql.mysql_user', module_args, {}, False))
++
++        task_args = result[0]['tasks'][0]['community.mysql.mysql_user']
++        self.assertEqual({'login_user': 'root'}, task_args)
++
++    def test_sanitize_module_args(self):
++        module_args = {
++            'login_user': 'root',
++            'ca_cert': '',
++            'client_cert': None
++        }
++        sanitized_args = kolla_toolbox._sanitize_module_args(module_args)
++        self.assertEqual({'login_user': 'root', 'client_cert': None},
++                         sanitized_args)
++
++    def test_sanitize_module_args_keeps_falsy_values(self):
++        """Only unset strings are dropped, other falsy values are kept."""
++        module_args = {
++            'single_transaction': False,
++            'connect_timeout': 0,
++            'positional_args': [],
++        }
++        sanitized_args = kolla_toolbox._sanitize_module_args(module_args)
++        self.assertEqual(module_args, sanitized_args)
++
+     def test_extra_vars_under_play_vars(self):
+         extra_vars = {'db_host': 'localhost', 'db_port': 3306}
+         result = json.loads(
