@@ -1,0 +1,123 @@
+From b461ce560bd596e9c06102d34659a3094d855ff1 Mon Sep 17 00:00:00 2001
+From: Roger Luethi <luethi@osism.tech>
+Date: Mon, 7 Dec 2026 12:51:54 +0100
+Subject: [PATCH] kolla_toolbox: pass a dict auth as a JSON string
+
+Since kolla_toolbox runs modules through ansible-runner, it writes
+module_args into a playbook, so the wrapped module receives each
+argument with its type intact. The openstack.cloud modules mark auth
+as no_log. Given a dict, Ansible adds every value in it to the
+module's no_log values: the auth_url, the user, project and domain
+names. It then masks those values wherever they occur in the result,
+so a domain comes back as
+
+    "id": "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER",
+    "description": "The ******** domain",
+    "links": "********/v3/domains/********"
+
+and a project named "service" or "admin" loses its name. Tasks that
+consume such results get wrong values.
+
+Before ansible-runner, kolla_toolbox passed dict arguments to
+"ansible -a" as JSON strings. The module converted the string to a
+dict itself and masked only the whole string, which never occurs in
+a result.
+
+Do the same for auth: encode a dict-valued auth as JSON before it goes
+into the playbook. The wrapped module still receives a dict. Other
+arguments keep their types. kolla_toolbox's own syslog masking reads
+the caller's module_args and is not affected.
+
+Upstream avoids the problem differently from 2026.1 on:
+https://review.opendev.org/983059 moves the auth settings into a
+clouds.yaml in the kolla_toolbox container and passes only the password.
+
+Signed-off-by: Roger Luethi <luethi@osism.tech>
+Upstream-Status: Inappropriate [osism-specific: needed only because OSISM carries 980787 on 2025.1 without 983059]
+Related: https://review.opendev.org/c/openstack/kolla-ansible/+/980787 (the carried backport this patch fixes up)
+Related: https://review.opendev.org/c/openstack/kolla-ansible/+/983059 (upstream's fix from 2026.1 on: auth via clouds.yaml)
+---
+ ansible/library/kolla_toolbox.py | 20 +++++++++++++++++++-
+ tests/test_kolla_toolbox.py      | 31 +++++++++++++++++++++++++++++++
+ 2 files changed, 50 insertions(+), 1 deletion(-)
+
+diff --git a/ansible/library/kolla_toolbox.py b/ansible/library/kolla_toolbox.py
+index bbafb69f7..138b15d84 100644
+--- a/ansible/library/kolla_toolbox.py
++++ b/ansible/library/kolla_toolbox.py
+@@ -177,6 +177,23 @@ def _sanitize_module_args(module_args):
+     return sanitized
+ 
+ 
++def _encode_auth(module_args):
++    """Pass a dict-valued 'auth' argument as a JSON string.
++
++    The openstack.cloud modules mark 'auth' as no_log. When it reaches
++    them as a dict, Ansible adds every value in it (auth_url, user,
++    project and domain names) to the module's no_log values and masks
++    them wherever they occur in the result, which corrupts returned ids
++    and names that later tasks consume. Given a JSON string, the module
++    still converts it to a dict, but masks only the string as a whole.
++    That is how 'auth' reached the module before kolla_toolbox switched
++    to ansible-runner.
++    """
++    if isinstance(module_args.get('auth'), dict):
++        module_args = dict(module_args, auth=json.dumps(module_args['auth']))
++    return module_args
++
++
+ def _build_playbook(module_name, module_args, extra_vars, check_mode):
+     """Return a JSON playbook string for *module_name* / *module_args*.
+ 
+@@ -188,7 +205,8 @@ def _build_playbook(module_name, module_args, extra_vars, check_mode):
+         'hosts': 'localhost',
+         'gather_facts': False,
+         'tasks': [{'name': 'kolla_toolbox task',
+-                   module_name: _sanitize_module_args(module_args)}],
++                   module_name: _encode_auth(
++                       _sanitize_module_args(module_args))}],
+     }
+     if extra_vars:
+         play['vars'] = extra_vars
+diff --git a/tests/test_kolla_toolbox.py b/tests/test_kolla_toolbox.py
+index 58d503947..8bb89b19d 100644
+--- a/tests/test_kolla_toolbox.py
++++ b/tests/test_kolla_toolbox.py
+@@ -256,6 +256,37 @@ class TestBuildPlaybook(base.BaseTestCase):
+         sanitized_args = kolla_toolbox._sanitize_module_args(module_args)
+         self.assertEqual(module_args, sanitized_args)
+ 
++    def test_auth_dict_passed_as_json_string(self):
++        """A no_log auth dict must not mask its values in the result."""
++        auth = {
++            'auth_url': 'http://keystone:5000',
++            'username': 'admin',
++            'password': 'S3cr3t',  # nosec B105
++            'project_name': 'admin',
++            'domain_name': 'default',
++        }
++        module_args = {'auth': auth, 'name': 'nova'}
++        result = json.loads(
++            kolla_toolbox._build_playbook(
++                'openstack.cloud.identity_user', module_args, {}, False))
++
++        task_args = result[0]['tasks'][0]['openstack.cloud.identity_user']
++        self.assertIsInstance(task_args['auth'], str)
++        self.assertEqual(auth, json.loads(task_args['auth']))
++        self.assertEqual('nova', task_args['name'])
++        # The caller's dict is not modified.
++        self.assertIs(auth, module_args['auth'])
++
++    def test_encode_auth_leaves_other_args_alone(self):
++        module_args = {
++            'auth': 'already-a-string',
++            'login_password': 'S3cr3t',  # nosec B105
++            'body': {'basicAuthPassword': 'S3cr3t'},  # nosec B105
++        }
++        self.assertEqual(module_args,
++                         kolla_toolbox._encode_auth(module_args))
++        self.assertEqual({}, kolla_toolbox._encode_auth({}))
++
+     def test_extra_vars_under_play_vars(self):
+         extra_vars = {'db_host': 'localhost', 'db_port': 3306}
+         result = json.loads(
