@@ -1,0 +1,198 @@
+From d0e63d5db9509827b43b7ad5c50bfb3a8c633af7 Mon Sep 17 00:00:00 2001
+From: Mahmoud Abouzeid <abouzeid@momentumx.cloud>
+Date: Wed, 8 Jul 2026 09:41:28 +0300
+Subject: [PATCH] Fix oslo.messaging qmanager collision between uWSGI APIs
+Upstream-Status: Backport [https://review.opendev.org/c/openstack/kolla-ansible/+/996398 merged 2026-12-09]
+Bug: https://bugs.launchpad.net/kolla-ansible/+bug/2160095
+Related: https://review.opendev.org/c/openstack/kolla-ansible/+/1015019 (open, sets processname in the same templates)
+
+API services running under uWSGI can fail with intermittent HTTP 500
+errors when several of them run on the same host.
+
+oslo.messaging creates a shared memory file for its queue manager,
+named after the hostname and the process name. By default, the process
+name is the name of the executable, which is "uwsgi" for all these
+services. They all end up using the same file, and all but the first
+running service fail to set up RPC replies with a PermissionError.
+
+Fix this by setting processname to the service name, so that each
+service gets its own file. This was already done for some services.
+This change covers the remaining ones: barbican-api, blazar-api,
+cyborg-api, designate-api, glance-api, magnum-api, manila-api,
+mistral-api and neutron-server.
+
+Closes-Bug: #2160095
+Change-Id: I3101e3164e5e51344f3f85f95111cffbd0ae858b
+Signed-off-by: Mahmoud Abouzeid <abouzeid@momentumx.cloud>
+Signed-off-by: Rowan Johns <rowan@stackhpc.com>
+Signed-off-by: Matt Crees <mattc@stackhpc.com>
+(cherry picked from commit 62c12608fed5f9221f2ed750f30509507272961d)
+---
+ ansible/roles/barbican/templates/barbican.conf.j2      |  3 +++
+ ansible/roles/blazar/templates/blazar.conf.j2          |  3 +++
+ ansible/roles/cyborg/templates/cyborg.conf.j2          |  3 +++
+ ansible/roles/designate/templates/designate.conf.j2    |  3 +++
+ ansible/roles/glance/tasks/config.yml                  |  1 +
+ ansible/roles/glance/templates/glance-api.conf.j2      |  3 +++
+ ansible/roles/magnum/templates/magnum.conf.j2          |  3 +++
+ ansible/roles/manila/templates/manila.conf.j2          |  3 +++
+ ansible/roles/mistral/templates/mistral.conf.j2        |  3 +++
+ ansible/roles/neutron/templates/neutron.conf.j2        |  3 +++
+ ...ix-uwsgi-qmanager-processname-4bb302c3cebd4602.yaml | 10 ++++++++++
+ 11 files changed, 38 insertions(+)
+ create mode 100644 releasenotes/notes/fix-uwsgi-qmanager-processname-4bb302c3cebd4602.yaml
+
+diff --git a/ansible/roles/barbican/templates/barbican.conf.j2 b/ansible/roles/barbican/templates/barbican.conf.j2
+index 6f023bd59..ac0dd7886 100644
+--- a/ansible/roles/barbican/templates/barbican.conf.j2
++++ b/ansible/roles/barbican/templates/barbican.conf.j2
+@@ -85,6 +85,9 @@ driver = noop
+ 
+ [oslo_messaging_rabbit]
+ use_queue_manager = true
++{% if service_name == 'barbican-api' %}
++processname = {{ service_name }}
++{% endif %}
+ heartbeat_in_pthread = false
+ {% if om_enable_rabbitmq_tls | bool %}
+ ssl = true
+diff --git a/ansible/roles/blazar/templates/blazar.conf.j2 b/ansible/roles/blazar/templates/blazar.conf.j2
+index 633a0a3af..3062f3b43 100644
+--- a/ansible/roles/blazar/templates/blazar.conf.j2
++++ b/ansible/roles/blazar/templates/blazar.conf.j2
+@@ -56,6 +56,9 @@ driver = noop
+ 
+ [oslo_messaging_rabbit]
+ use_queue_manager = true
++{% if service_name == 'blazar-api' %}
++processname = {{ service_name }}
++{% endif %}
+ heartbeat_in_pthread = false
+ {% if om_enable_rabbitmq_tls | bool %}
+ ssl = true
+diff --git a/ansible/roles/cyborg/templates/cyborg.conf.j2 b/ansible/roles/cyborg/templates/cyborg.conf.j2
+index 9de6cfc2d..3127d0bff 100644
+--- a/ansible/roles/cyborg/templates/cyborg.conf.j2
++++ b/ansible/roles/cyborg/templates/cyborg.conf.j2
+@@ -74,6 +74,9 @@ driver = noop
+ 
+ [oslo_messaging_rabbit]
+ use_queue_manager = true
++{% if service_name == 'cyborg-api' %}
++processname = {{ service_name }}
++{% endif %}
+ heartbeat_in_pthread = false
+ {% if om_enable_rabbitmq_tls | bool %}
+ ssl = true
+diff --git a/ansible/roles/designate/templates/designate.conf.j2 b/ansible/roles/designate/templates/designate.conf.j2
+index f68c0b2e9..2e69a4f28 100644
+--- a/ansible/roles/designate/templates/designate.conf.j2
++++ b/ansible/roles/designate/templates/designate.conf.j2
+@@ -97,6 +97,9 @@ driver = noop
+ 
+ [oslo_messaging_rabbit]
+ use_queue_manager = true
++{% if service_name == 'designate-api' %}
++processname = {{ service_name }}
++{% endif %}
+ heartbeat_in_pthread = false
+ {% if om_enable_rabbitmq_tls | bool %}
+ ssl = true
+diff --git a/ansible/roles/glance/tasks/config.yml b/ansible/roles/glance/tasks/config.yml
+index c7e91de5b..9165faede 100644
+--- a/ansible/roles/glance/tasks/config.yml
++++ b/ansible/roles/glance/tasks/config.yml
+@@ -72,6 +72,7 @@
+ - name: Copying over glance-api.conf
+   vars:
+     service: "{{ glance_services['glance-api'] }}"
++    service_name: "glance-api"
+   merge_configs:
+     sources:
+       - "{{ role_path }}/templates/glance-api.conf.j2"
+diff --git a/ansible/roles/glance/templates/glance-api.conf.j2 b/ansible/roles/glance/templates/glance-api.conf.j2
+index aa6a3e8f5..95cb1ac4d 100644
+--- a/ansible/roles/glance/templates/glance-api.conf.j2
++++ b/ansible/roles/glance/templates/glance-api.conf.j2
+@@ -100,6 +100,9 @@ driver = noop
+ 
+ [oslo_messaging_rabbit]
+ use_queue_manager = true
++{% if service_name == 'glance-api' %}
++processname = {{ service_name }}
++{% endif %}
+ heartbeat_in_pthread = false
+ {% if om_enable_rabbitmq_tls | bool %}
+ ssl = true
+diff --git a/ansible/roles/magnum/templates/magnum.conf.j2 b/ansible/roles/magnum/templates/magnum.conf.j2
+index 00667ad5c..3c028f24d 100644
+--- a/ansible/roles/magnum/templates/magnum.conf.j2
++++ b/ansible/roles/magnum/templates/magnum.conf.j2
+@@ -129,6 +129,9 @@ driver = noop
+ 
+ [oslo_messaging_rabbit]
+ use_queue_manager = true
++{% if service_name == 'magnum-api' %}
++processname = {{ service_name }}
++{% endif %}
+ heartbeat_in_pthread = false
+ {% if om_enable_rabbitmq_tls | bool %}
+ ssl = true
+diff --git a/ansible/roles/manila/templates/manila.conf.j2 b/ansible/roles/manila/templates/manila.conf.j2
+index 148989d9a..b52160e67 100644
+--- a/ansible/roles/manila/templates/manila.conf.j2
++++ b/ansible/roles/manila/templates/manila.conf.j2
+@@ -61,6 +61,9 @@ driver = noop
+ 
+ [oslo_messaging_rabbit]
+ use_queue_manager = true
++{% if service_name == 'manila-api' %}
++processname = {{ service_name }}
++{% endif %}
+ heartbeat_in_pthread = false
+ {% if om_enable_rabbitmq_tls | bool %}
+ ssl = true
+diff --git a/ansible/roles/mistral/templates/mistral.conf.j2 b/ansible/roles/mistral/templates/mistral.conf.j2
+index aeb2dab9d..714f47ef4 100644
+--- a/ansible/roles/mistral/templates/mistral.conf.j2
++++ b/ansible/roles/mistral/templates/mistral.conf.j2
+@@ -76,6 +76,9 @@ driver = noop
+ 
+ [oslo_messaging_rabbit]
+ use_queue_manager = true
++{% if service_name == 'mistral-api' %}
++processname = {{ service_name }}
++{% endif %}
+ heartbeat_in_pthread = false
+ {% if om_enable_rabbitmq_tls | bool %}
+ ssl = true
+diff --git a/ansible/roles/neutron/templates/neutron.conf.j2 b/ansible/roles/neutron/templates/neutron.conf.j2
+index 55fa0bcba..fdf73e8d6 100644
+--- a/ansible/roles/neutron/templates/neutron.conf.j2
++++ b/ansible/roles/neutron/templates/neutron.conf.j2
+@@ -110,6 +110,9 @@ driver = noop
+ 
+ [oslo_messaging_rabbit]
+ use_queue_manager = true
++{% if service_name == 'neutron-server' %}
++processname = {{ service_name }}
++{% endif %}
+ heartbeat_in_pthread = false
+ {% if om_enable_rabbitmq_tls | bool %}
+ ssl = true
+diff --git a/releasenotes/notes/fix-uwsgi-qmanager-processname-4bb302c3cebd4602.yaml b/releasenotes/notes/fix-uwsgi-qmanager-processname-4bb302c3cebd4602.yaml
+new file mode 100644
+index 000000000..fe7cdc86a
+--- /dev/null
++++ b/releasenotes/notes/fix-uwsgi-qmanager-processname-4bb302c3cebd4602.yaml
+@@ -0,0 +1,10 @@
++---
++fixes:
++  - |
++    Fixes an oslo.messaging queue manager shared memory collision between API
++    services running under uWSGI. These services use the default
++    ``processname``, so they all used the same
++    ``/dev/shm/<hostname>_uwsgi_qmanager`` file. All but the first running
++    service failed to set up RPC replies with a ``PermissionError``,
++    resulting in intermittent HTTP 500 errors.
++    `LP#2160095 <https://launchpad.net/bugs/2160095>`__
