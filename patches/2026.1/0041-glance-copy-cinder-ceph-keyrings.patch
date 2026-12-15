@@ -1,0 +1,188 @@
+From 365dd1cdc541c43b9dacfcd6a76671968195f25e Mon Sep 17 00:00:00 2001
+From: Roger Luethi <luethi@osism.tech>
+Date: Tue, 15 Dec 2026 14:52:34 +0100
+Subject: [PATCH] glance: copy cinder Ceph keyrings on request
+
+With Ceph-backed cinder and cinder's image_upload_use_cinder_backend,
+images are stored as cinder volumes and glance's cinder store attaches
+them directly. The rbd connector then needs the cinder user's Ceph
+keyring and the cluster configuration in the glance_api container,
+but kolla-ansible only copies glance's own keyrings there, and only
+when glance itself uses the rbd store.
+
+Add glance_cinder_store_ceph_keyrings, disabled by default. When it is
+enabled together with cinder, the Ceph cinder backend, cephx and the
+glance cinder store, the glance role copies one keyring per enabled
+cinder_ceph_backends entry, deduplicated by cluster and user, plus each
+cluster's configuration into glance-api's ceph directory. Keyrings are
+looked up in node_custom_config/glance/<host>/ and then
+node_custom_config/glance/, and a missing keyring fails with both
+paths named. Only hosts that run glance-api get the keyrings: with the
+file backend on a local volume that is the first host of the group.
+The option is opt-in because glance-api then holds cinder's Ceph key.
+
+Closes-Bug: #2024541
+Related-Bug: #2166762
+Assisted-By: Claude Opus 5.5
+Signed-off-by: Roger Luethi <luethi@osism.tech>
+(cherry picked from commit 37181581015f97bee21c22d05aef9741f70ab2ec)
+Upstream-Status: Pending [not yet submitted]
+Bug: https://bugs.launchpad.net/kolla-ansible/+bug/2024541
+Related: https://bugs.launchpad.net/kolla-ansible/+bug/2166762
+---
+ ansible/roles/glance/defaults/main.yml        | 22 ++++++++
+ ansible/roles/glance/tasks/config.yml         |  8 +++
+ .../glance/tasks/external_ceph_cinder.yml     | 55 +++++++++++++++++++
+ .../roles/glance/templates/glance-api.json.j2 |  2 +-
+ ...-store-ceph-keyrings-ff1216b2679dcfb2.yaml | 15 +++++
+ 5 files changed, 101 insertions(+), 1 deletion(-)
+ create mode 100644 ansible/roles/glance/tasks/external_ceph_cinder.yml
+ create mode 100644 releasenotes/notes/glance-cinder-store-ceph-keyrings-ff1216b2679dcfb2.yaml
+
+diff --git a/ansible/roles/glance/defaults/main.yml b/ansible/roles/glance/defaults/main.yml
+index b8ab38514..859672dd8 100644
+--- a/ansible/roles/glance/defaults/main.yml
++++ b/ansible/roles/glance/defaults/main.yml
+@@ -220,6 +220,28 @@ glance_store_backends: >-
+     glance_backends | selectattr('enabled', 'equalto', true) | list
+     + glance_ceph_backends | selectattr('enabled', 'equalto', true) | list
+   }}
++
++# Needed by cinder's image_upload_use_cinder_backend with Ceph-backed volumes.
++# Security: glance-api then holds cinder's Ceph key in addition to its own.
++glance_cinder_store_ceph_keyrings: false
++glance_cinder_ceph_keyrings_active: >-
++  {{
++    glance_cinder_store_ceph_keyrings | bool
++    and enable_cinder | bool
++    and cinder_backend_ceph | bool
++    and external_ceph_cephx_enabled | bool
++    and glance_store_backends | selectattr('type', 'equalto', 'cinder') | list | length > 0
++  }}
++glance_cinder_ceph_keyrings: >-
++  {%- set keyrings = [] -%}
++  {%- for backend in cinder_ceph_backends | selectattr('enabled', 'equalto', true) -%}
++  {%- set keyring = {'cluster': backend.cluster, 'user': backend.user} -%}
++  {%- if keyring not in keyrings -%}
++  {%- set _ = keyrings.append(keyring) -%}
++  {%- endif -%}
++  {%- endfor -%}
++  {{ keyrings }}
++
+ glance_default_backend: "{% if glance_backend_ceph | bool %}{{ glance_ceph_backends[0].name }}{% elif glance_backend_s3 | bool %}s3{% else %}file{% endif %}"
+ 
+ ####################
+diff --git a/ansible/roles/glance/tasks/config.yml b/ansible/roles/glance/tasks/config.yml
+index c7e91de5b..28a766d65 100644
+--- a/ansible/roles/glance/tasks/config.yml
++++ b/ansible/roles/glance/tasks/config.yml
+@@ -14,6 +14,14 @@
+   when:
+     - glance_backend_ceph | bool
+ 
++- name: Include tasks from external_ceph_cinder.yml
++  vars:
++    service: "{{ glance_services['glance-api'] }}"
++  ansible.builtin.include_tasks: external_ceph_cinder.yml
++  when:
++    - service | service_enabled_and_mapped_to_host
++    - glance_cinder_ceph_keyrings_active | bool
++
+ - name: Check if policies shall be overwritten
+   ansible.builtin.stat:
+     path: "{{ item }}"
+diff --git a/ansible/roles/glance/tasks/external_ceph_cinder.yml b/ansible/roles/glance/tasks/external_ceph_cinder.yml
+new file mode 100644
+index 000000000..ba5ade215
+--- /dev/null
++++ b/ansible/roles/glance/tasks/external_ceph_cinder.yml
+@@ -0,0 +1,55 @@
++---
++- name: Ensuring glance service ceph config subdir exists for cinder store
++  ansible.builtin.file:
++    path: "{{ node_config_directory }}/glance-api/ceph"
++    state: "directory"
++    owner: "{{ config_owner_user }}"
++    group: "{{ config_owner_group }}"
++    mode: "0770"
++  become: true
++
++- name: Copy over ceph configs of cinder backends for Glance
++  merge_configs:
++    sources:
++      - "{{ node_custom_config }}/glance/{{ item }}.conf"
++      - "{{ node_custom_config }}/glance/glance-api/{{ item }}.conf"
++    dest: "{{ node_config_directory }}/glance-api/ceph/{{ item }}.conf"
++    mode: "0660"
++  become: true
++  with_items: "{{ glance_cinder_ceph_keyrings | map(attribute='cluster') | unique | list }}"
++
++- name: Check cinder keyring files for Glance
++  vars:
++    keyring: "{{ item.cluster }}.client.{{ item.user }}.keyring"
++    paths:
++      - "{{ node_custom_config }}/glance/{{ inventory_hostname }}/{{ keyring }}"
++      - "{{ node_custom_config }}/glance/{{ keyring }}"
++  ansible.builtin.assert:
++    that:
++      - lookup('first_found', paths, skip=True) | length > 0
++    fail_msg: "Cinder keyring {{ keyring }} not found in {{ paths | join(' or ') }}"
++    quiet: true
++  delegate_to: localhost
++  with_items: "{{ glance_cinder_ceph_keyrings }}"
++
++- name: Copy over cinder ceph keyrings for Glance
++  vars:
++    keyring: "{{ item.cluster }}.client.{{ item.user }}.keyring"
++    paths:
++      - "{{ node_custom_config }}/glance/{{ inventory_hostname }}/{{ keyring }}"
++      - "{{ node_custom_config }}/glance/{{ keyring }}"
++  ansible.builtin.template:
++    src: "{{ lookup('first_found', paths) }}"
++    dest: "{{ node_config_directory }}/glance-api/ceph/{{ keyring }}"
++    mode: "0660"
++  become: true
++  no_log: true
++  with_items: "{{ glance_cinder_ceph_keyrings }}"
++
++- name: Ensuring config directory has correct owner and permission for cinder store
++  ansible.builtin.file:
++    path: "{{ node_config_directory }}/glance-api"
++    recurse: true
++    owner: "{{ config_owner_user }}"
++    group: "{{ config_owner_group }}"
++  become: true
+diff --git a/ansible/roles/glance/templates/glance-api.json.j2 b/ansible/roles/glance/templates/glance-api.json.j2
+index 6ca397e7f..a9cb81330 100644
+--- a/ansible/roles/glance/templates/glance-api.json.j2
++++ b/ansible/roles/glance/templates/glance-api.json.j2
+@@ -30,7 +30,7 @@
+             "dest": "/etc/glance/certs/glance-key.pem",
+             "owner": "glance",
+             "perm": "0600"
+-        }{% endif %}{% if glance_backend_ceph | bool %},
++        }{% endif %}{% if glance_backend_ceph | bool or glance_cinder_ceph_keyrings_active | bool %},
+         {
+             "source": "{{ container_config_directory }}/ceph",
+             "dest": "/etc/ceph",
+diff --git a/releasenotes/notes/glance-cinder-store-ceph-keyrings-ff1216b2679dcfb2.yaml b/releasenotes/notes/glance-cinder-store-ceph-keyrings-ff1216b2679dcfb2.yaml
+new file mode 100644
+index 000000000..db926563c
+--- /dev/null
++++ b/releasenotes/notes/glance-cinder-store-ceph-keyrings-ff1216b2679dcfb2.yaml
+@@ -0,0 +1,15 @@
++---
++fixes:
++  - |
++    Adds the ``glance_cinder_store_ceph_keyrings`` option, disabled by
++    default. When enabled together with Ceph-backed Cinder and the Glance
++    ``cinder`` store, the Ceph keyring of each enabled Cinder Ceph backend
++    and its cluster configuration are copied into the ``glance_api``
++    container. This is needed when Cinder's
++    ``image_upload_use_cinder_backend`` stores images as volumes on Ceph,
++    because the Glance cinder store then attaches those volumes itself.
++    Place the keyrings in ``{{ node_custom_config }}/glance/``, for example
++    ``ceph.client.cinder.keyring``. Note that ``glance_api`` then holds
++    Cinder's Ceph key. Disabling the option does not remove the copied
++    keyring. `LP#2024541
++    <https://bugs.launchpad.net/kolla-ansible/+bug/2024541>`__
