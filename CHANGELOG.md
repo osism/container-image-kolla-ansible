@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 This file was started on May 30, 2025. Changes prior to this date are not included in the CHANGELOG.
 
+## [v0.20261218.0] - 2026-12-18
+
+### Fixed
+- Backport kolla_toolbox fix that stopped service passwords and the Keystone admin password from leaking into syslog via "Invoked with" module logging (osism/container-image-kolla-ansible#1005)
+- Fix kolla_toolbox masking auth dict values (domain, project and user names) in openstack.cloud module results, which broke keystone, octavia, magnum and nova tasks after the secrets fix backport (osism/container-image-kolla-ansible#1005)
+- Carry the upstream fix giving each remaining uwsgi-hosted API its own oslo.messaging queue manager process name, fixing intermittent HTTP 500 errors caused by a shared /dev/shm qmanager file (osism/container-image-kolla-ansible#1008)
+- Carry a patch to copy cinder's Ceph keyrings and cluster configuration into glance-api, opt-in via glance_cinder_store_ceph_keyrings, needed when cinder's image_upload_use_cinder_backend stores images as Ceph-backed volumes that glance's cinder store attaches directly (osism/container-image-kolla-ansible#1010)
+
+### Removed
+- Drop the 2025.1 and 2025.2 mariadb healthcheck start_period patches, now merged upstream (osism/container-image-kolla-ansible#1001)
+- Trim the 2026.2 kolla_container_facts patches now that upstream covers the module-error fix and most of the removed-container skip, keeping only the remaining `ignore_removed=True` hunk (osism/container-image-kolla-ansible#1002)
+- Drop the 2026.1 kolla_container_facts patches entirely and trim the 2025.2 and 2026.2 patches further, now that upstream backports cover them (osism/container-image-kolla-ansible#1004)
+- Drop the remaining 2025.2 kolla_container_facts patch, now merged upstream (osism/container-image-kolla-ansible#1006)
+- Drop the 2026.1 and 2026.2 uwsgi API processname patches, now merged upstream (osism/container-image-kolla-ansible#1009)
+
 ## [v0.20261202.1] - 2026-12-02
 
 ### Added
